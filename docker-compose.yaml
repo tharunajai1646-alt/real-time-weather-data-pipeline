@@ -1,0 +1,182 @@
+services:
+  db:
+    container_name: postgres_container
+    image: postgres:16
+    ports:
+      - "127.0.0.1:5432:5432"
+    environment:
+      POSTGRES_USER: db_user
+      POSTGRES_PASSWORD: ${WEATHER_DB_PASSWORD:?required}
+      POSTGRES_DB: db
+    volumes:
+      - ./postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U db_user -d db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - my-network
+
+  airflow:
+    container_name: airflow_container
+    image: apache/airflow:3.4.0
+    command: standalone
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS: "admin:admin"
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://db_user:${WEATHER_DB_PASSWORD:?required}@db:5432/db
+      AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY:?required}
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      WEATHER_DB_HOST: db
+      WEATHER_DB_PORT: "5432"
+      WEATHER_DB_NAME: db
+      WEATHER_DB_USER: db_user
+      WEATHER_DB_PASSWORD: ${WEATHER_DB_PASSWORD:?required}
+      WEATHER_API_KEY: ${WEATHER_API_KEY:?required}
+      WEATHER_API_LOCATION: ${WEATHER_API_LOCATION:-Chennai}
+    volumes:
+      - ./airflow:/opt/airflow/dags
+      - ./logs:/opt/airflow/logs
+      - ./plugins:/opt/airflow/plugins
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - my-network
+
+  dbt:
+    profiles: [transform]
+    container_name: dbt_container
+    image: ghcr.io/dbt-labs/dbt-postgres:1.5.12
+    volumes:
+      - ./dbt:/usr/app/dbt
+    working_dir: /usr/app/dbt
+    command: ["run"]
+    environment:
+      DBT_PROFILES_DIR: /usr/app/dbt
+      DBT_POSTGRES_PASSWORD: ${WEATHER_DB_PASSWORD:?required}
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - my-network
+
+  superset-db:
+    container_name: superset_postgres_container
+    image: postgres:16
+    environment:
+      POSTGRES_DB: superset_db
+      POSTGRES_USER: superset_user
+      POSTGRES_PASSWORD: ${SUPERSET_DB_PASSWORD:?required}
+    volumes:
+      - superset_postgres_data:/var/lib/postgresql/data
+      - ./superset_init.sql:/docker-entrypoint-initdb.d/01-superset-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U superset_user -d superset_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - my-network
+
+  redis:
+    container_name: superset_redis
+    image: redis:7
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - my-network
+
+  superset-init:
+    image: weather-data-project-superset:6.0.0
+    build:
+      context: .
+      dockerfile: docker/superset.Dockerfile
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        superset db upgrade
+        superset fab create-admin \
+          --username "$${SUPERSET_ADMIN_USERNAME}" \
+          --firstname Superset \
+          --lastname Admin \
+          --email superset-admin@localhost \
+          --password "$${SUPERSET_ADMIN_PASSWORD}"
+        superset init
+    environment:
+      SUPERSET_CONFIG_PATH: /app/pythonpath/superset_config.py
+      SUPERSET_SECRET_KEY: ${SUPERSET_SECRET_KEY:?required}
+      SUPERSET_ADMIN_USERNAME: ${SUPERSET_ADMIN_USERNAME:-admin}
+      SUPERSET_ADMIN_PASSWORD: ${SUPERSET_ADMIN_PASSWORD:?required}
+      DATABASE_DIALECT: postgresql
+      DATABASE_USER: superset_user
+      DATABASE_PASSWORD: ${SUPERSET_DB_PASSWORD:?required}
+      DATABASE_HOST: superset-db
+      DATABASE_PORT: "5432"
+      DATABASE_DB: superset_db
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+    volumes:
+      - ./docker/superset_config.py:/app/pythonpath/superset_config.py:ro
+      - superset_home:/app/superset_home
+    depends_on:
+      superset-db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - my-network
+
+  superset:
+    container_name: superset_container
+    image: weather-data-project-superset:6.0.0
+    build:
+      context: .
+      dockerfile: docker/superset.Dockerfile
+    ports:
+      - "127.0.0.1:8088:8088"
+    environment:
+      SUPERSET_CONFIG_PATH: /app/pythonpath/superset_config.py
+      SUPERSET_SECRET_KEY: ${SUPERSET_SECRET_KEY:?required}
+      DATABASE_DIALECT: postgresql
+      DATABASE_USER: superset_user
+      DATABASE_PASSWORD: ${SUPERSET_DB_PASSWORD:?required}
+      DATABASE_HOST: superset-db
+      DATABASE_PORT: "5432"
+      DATABASE_DB: superset_db
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+    volumes:
+      - ./docker/superset_config.py:/app/pythonpath/superset_config.py:ro
+      - superset_home:/app/superset_home
+    depends_on:
+      superset-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8088/health')"
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    networks:
+      - my-network
+
+volumes:
+  superset_postgres_data:
+  superset_home:
+
+networks:
+  my-network:
+    driver: bridge
+
