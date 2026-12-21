@@ -1,0 +1,13 @@
+weather_data:
+  target: dev
+  outputs:
+    dev:
+      type: postgres
+      host: db
+      user: db_user
+      password: "{{ env_var('DBT_POSTGRES_PASSWORD') }}"
+      port: 5432
+      dbname: db
+      schema: dev
+      threads: 2
+
