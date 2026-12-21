@@ -1,0 +1,17 @@
+version: 2
+
+sources:
+  - name: weather
+    schema: dev
+    tables:
+      - name: raw_weather_data
+        columns:
+          - name: location_name
+          - name: region
+          - name: country
+          - name: observed_at
+          - name: temperature
+          - name: humidity
+          - name: wind_speed
+          - name: condition_text
+          - name: cloud
